@@ -1,0 +1,350 @@
+import time
+import telebot
+from telebot import types
+from requests.exceptions import ConnectionError, Timeout
+
+TOKEN = '8628639179:AAHKiLkF93MX1kqhXLDTiv7YpRcg5bncpAk'
+MY_ADMIN_ID = 1794972022  # Твій Telegram ID
+
+bot = telebot.TeleBot(TOKEN)
+user_data = {}
+admin_temp_data = {}
+
+def safe_send_message(chat_id, text, **kwargs):
+    """Безпечна відправка повідомлення з авто-повтором при обриві зв'язку"""
+    for _ in range(3):
+        try:
+            return bot.send_message(chat_id, text, **kwargs)
+        except (ConnectionError, Timeout):
+            time.sleep(1)
+        except Exception as e:
+            print(f"Помилка відправки: {e}")
+            break
+    return None
+
+def get_cancel_markup():
+    markup = types.InlineKeyboardMarkup()
+    markup.add(types.InlineKeyboardButton("❌ Скасувати замовлення", callback_data='cancel_order'))
+    return markup
+
+@bot.message_handler(commands=['start'])
+def send_welcome(message):
+    user_data.pop(message.chat.id, None)
+    markup = types.InlineKeyboardMarkup()
+    markup.row(
+        types.InlineKeyboardButton("🛒 Зробити замовлення", callback_data='start_order')
+    )
+    
+    safe_send_message(
+        message.chat.id, 
+        "Вітаю! ✌️ Раді вітати в **Kukirin Hub**.\n\n"
+        "Тут ти можеш швидко та без зайвих проблем оформити замовлення на запчастини.\n\n"
+        "📞 **Телефон менеджера:** +380677483991\n\n"
+        "Тисни кнопку нижче!",
+        reply_markup=markup,
+        parse_mode="Markdown"
+    )
+
+@bot.callback_query_handler(func=lambda call: call.data == 'start_order')
+def ask_item(call):
+    bot.answer_callback_query(call.id)
+    chat_id = call.message.chat.id
+    
+    try:
+        bot.delete_message(chat_id, call.message.message_id)
+    except Exception:
+        pass
+
+    msg = safe_send_message(
+        chat_id, 
+        "📦 **Крок 1 з 5**\n\nЩо саме замовляєш? (Введи назву товару або деталі):",
+        reply_markup=get_cancel_markup(),
+        parse_mode="Markdown"
+    )
+    if msg:
+        user_data[chat_id] = {'messages_to_delete': [msg.message_id]}
+        bot.register_next_step_handler(msg, process_item)
+
+def process_item(message):
+    chat_id = message.chat.id
+    if chat_id not in user_data:
+        return
+    user_data[chat_id]['item'] = message.text
+    user_data[chat_id]['messages_to_delete'].append(message.message_id)
+    
+    msg = safe_send_message(
+        chat_id, 
+        "🏙 **Крок 2 з 5**\n\nВведи твоє місто та область:",
+        reply_markup=get_cancel_markup(),
+        parse_mode="Markdown"
+    )
+    if msg:
+        user_data[chat_id]['messages_to_delete'].append(msg.message_id)
+        bot.register_next_step_handler(msg, process_city)
+
+def process_city(message):
+    chat_id = message.chat.id
+    if chat_id not in user_data:
+        return
+    user_data[chat_id]['city'] = message.text
+    user_data[chat_id]['messages_to_delete'].append(message.message_id)
+    
+    msg = safe_send_message(
+        chat_id, 
+        "📮 **Крок 3 з 5**\n\nВведи номер відділення Нової Пошти:",
+        reply_markup=get_cancel_markup(),
+        parse_mode="Markdown"
+    )
+    if msg:
+        user_data[chat_id]['messages_to_delete'].append(msg.message_id)
+        bot.register_next_step_handler(msg, process_post)
+
+def process_post(message):
+    chat_id = message.chat.id
+    if chat_id not in user_data:
+        return
+    user_data[chat_id]['post'] = message.text
+    user_data[chat_id]['messages_to_delete'].append(message.message_id)
+    
+    msg = safe_send_message(
+        chat_id, 
+        "👤 **Крок 4 з 5**\n\nВведи своє ПІБ (Прізвище Ім'я По батькові):",
+        reply_markup=get_cancel_markup(),
+        parse_mode="Markdown"
+    )
+    if msg:
+        user_data[chat_id]['messages_to_delete'].append(msg.message_id)
+        bot.register_next_step_handler(msg, process_name)
+
+def process_name(message):
+    chat_id = message.chat.id
+    if chat_id not in user_data:
+        return
+    user_data[chat_id]['name'] = message.text
+    user_data[chat_id]['messages_to_delete'].append(message.message_id)
+    
+    phone_markup = types.ReplyKeyboardMarkup(resize_keyboard=True, one_time_keyboard=True)
+    phone_btn = types.KeyboardButton("📱 Поділитися контактом", request_contact=True)
+    phone_markup.add(phone_btn)
+    
+    cancel_msg = safe_send_message(
+        chat_id,
+        "❌ Якщо хочеш скасувати замовлення, натисни тут:",
+        reply_markup=get_cancel_markup()
+    )
+    if cancel_msg:
+        user_data[chat_id]['messages_to_delete'].append(cancel_msg.message_id)
+
+    msg = safe_send_message(
+        chat_id, 
+        "📞 **Крок 5 з 5**\n\nНатисни кнопку нижче, щоб швидко передати свій номер телефону:",
+        reply_markup=phone_markup,
+        parse_mode="Markdown"
+    )
+    if msg:
+        user_data[chat_id]['messages_to_delete'].append(msg.message_id)
+        bot.register_next_step_handler(msg, process_phone)
+
+def process_phone(message):
+    chat_id = message.chat.id
+    if chat_id not in user_data:
+        return
+    
+    if message.contact:
+        phone = message.contact.phone_number
+    else:
+        phone = message.text
+
+    user_data[chat_id]['phone'] = phone
+    user_data[chat_id]['messages_to_delete'].append(message.message_id)
+    
+    data = user_data.get(chat_id)
+    if not data:
+        safe_send_message(chat_id, "⚠️ Щось пішло не так. Натисни /start, щоб почати знову.")
+        return
+
+    username = f"@{message.from_user.username}" if message.from_user.username else "немає ніка"
+    
+    order_text = (
+        f"🚨 **НОВЕ ЗАМОВЛЕННЯ З БОТА!** 🚨\n\n"
+        f"📦 **Товар:** {data['item']}\n"
+        f"🏙 **Місто:** {data['city']}\n"
+        f"📮 **Пошта:** {data['post']}\n"
+        f"👤 **ПІБ:** {data['name']}\n"
+        f"📞 **Телефон:** {data['phone']}\n"
+        f"💬 **Клієнт:** {username}\n"
+        f"🆔 **ID клієнта:** `{chat_id}`"
+    )
+    
+    admin_markup = types.InlineKeyboardMarkup()
+    admin_markup.row(
+        types.InlineKeyboardButton("✅ Прийняти", callback_data=f"accept_{chat_id}"),
+        types.InlineKeyboardButton("❌ Немає в наявності", callback_data=f"no_stock_{chat_id}")
+    )
+    admin_markup.row(
+        types.InlineKeyboardButton("❌ Скасувати замовлення (з причиною)", callback_data=f"admin_cancel_{chat_id}")
+    )
+    
+    for msg_id in data.get('messages_to_delete', []):
+        try:
+            bot.delete_message(chat_id, msg_id)
+        except Exception:
+            pass
+
+    remove_markup = types.ReplyKeyboardRemove()
+
+    safe_send_message(
+        chat_id, 
+        "✅ **Твоє замовлення успішно створено!**\n\nМи передали дані менеджеру на перевірку. Очікуй сповіщення про статус замовлення. 🚀",
+        reply_markup=remove_markup,
+        parse_mode="Markdown"
+    )
+    
+    safe_send_message(MY_ADMIN_ID, order_text, reply_markup=admin_markup, parse_mode="Markdown")
+    user_data.pop(chat_id, None)
+
+@bot.callback_query_handler(func=lambda call: call.data == 'cancel_order')
+def client_cancel_order(call):
+    bot.answer_callback_query(call.id, "Замовлення скасовано")
+    chat_id = call.message.chat.id
+    
+    data = user_data.get(chat_id)
+    if data and 'messages_to_delete' in data:
+        for msg_id in data['messages_to_delete']:
+            try:
+                bot.delete_message(chat_id, msg_id)
+            except Exception:
+                pass
+                
+    user_data.pop(chat_id, None)
+    
+    try:
+        bot.delete_message(chat_id, call.message.message_id)
+    except Exception:
+        pass
+
+    remove_markup = types.ReplyKeyboardRemove()
+    
+    markup = types.InlineKeyboardMarkup()
+    markup.row(
+        types.InlineKeyboardButton("🛒 Зробити замовлення", callback_data='start_order')
+    )
+    
+    safe_send_message(
+        chat_id,
+        "❌ Замовлення було скасоване. Якщо надумаєш — тисни кнопку нижче:",
+        reply_markup=markup
+    )
+    
+    temp_msg = safe_send_message(chat_id, "Головне меню", reply_markup=remove_markup)
+    if temp_msg:
+        try:
+            bot.delete_message(chat_id, temp_msg.message_id)
+        except Exception:
+            pass
+
+@bot.callback_query_handler(func=lambda call: call.data.startswith('admin_cancel_'))
+def admin_ask_cancel_reason(call):
+    chat_id = int(call.data.split('_')[2])
+    bot.answer_callback_query(call.id)
+    
+    admin_temp_data[call.from_user.id] = {
+        'target_chat_id': chat_id,
+        'admin_msg_id': call.message.message_id,
+        'admin_msg_text': call.message.text
+    }
+    
+    msg = safe_send_message(
+        MY_ADMIN_ID,
+        "✍️ **Введи причину скасування замовлення** (напиши текстом у чат):",
+        parse_mode="Markdown"
+    )
+    if msg:
+        bot.register_next_step_handler(msg, process_admin_cancel_reason)
+
+def process_admin_cancel_reason(message):
+    admin_id = message.from_user.id
+    reason = message.text
+    
+    if admin_id not in admin_temp_data:
+        safe_send_message(admin_id, "⚠️ Сталася помилка даних. Спробуй ще раз.")
+        return
+        
+    target_chat_id = admin_temp_data[admin_id]['target_chat_id']
+    admin_msg_id = admin_temp_data[admin_id]['admin_msg_id']
+    admin_msg_text = admin_temp_data[admin_id]['admin_msg_text']
+    
+    safe_send_message(
+        target_chat_id,
+        f"❌ На жаль, ваше замовлення було скасовано адміністратором.\n\n"
+        f"💬 **Причина:** {reason}",
+        parse_mode="Markdown"
+    )
+    
+    try:
+        bot.edit_message_text(
+            admin_msg_text + f"\n\n❌ **СТАТУС:** Скасовано ⛔\n💬 **Причина:** {reason}",
+            chat_id=MY_ADMIN_ID,
+            message_id=admin_msg_id,
+            parse_mode="Markdown"
+        )
+    except Exception:
+        pass
+        
+    safe_send_message(MY_ADMIN_ID, "✅ Причину успішно надіслано клієнту, замовлення скасовано.")
+    admin_temp_data.pop(admin_id, None)
+
+@bot.callback_query_handler(func=lambda call: call.data.startswith('accept_'))
+def admin_accept(call):
+    chat_id = int(call.data.split('_')[1])
+    bot.answer_callback_query(call.id, "Замовлення прийнято!")
+    
+    safe_send_message(
+        chat_id,
+        "🎉 **Ваше замовлення прийнято в роботу!**\n\n"
+        "📦 Орієнтовний час відправки: **сьогодні-завтра** (ми надішлемо номер накладної, коли відправимо).\n"
+        "Дякуємо, що обрали **Kukirin Hub**! ❤️",
+        parse_mode="Markdown"
+    )
+    
+    try:
+        bot.edit_message_text(
+            call.message.text + "\n\n🟢 **СТАТУС:** Замовлення прийнято ✅",
+            chat_id=call.message.chat.id,
+            message_id=call.message.message_id,
+            parse_mode="Markdown"
+        )
+    except Exception:
+        pass
+
+@bot.callback_query_handler(func=lambda call: call.data.startswith('no_stock_'))
+def admin_no_stock(call):
+    chat_id = int(call.data.split('_')[-1])
+    bot.answer_callback_query(call.id, "Позначено як 'Немає в наявності'")
+    
+    safe_send_message(
+        chat_id,
+        "⚠️ На жаль, вибраного товару зараз **немає в наявності** на складі.\n\n"
+        "Слідкуй за оновленнями або звернись до менеджера пізніше!",
+        parse_mode="Markdown"
+    )
+    
+    try:
+        bot.edit_message_text(
+            call.message.text + "\n\n🔴 **СТАТУС:** Немає в наявності ❌",
+            chat_id=call.message.chat.id,
+            message_id=call.message.message_id,
+            parse_mode="Markdown"
+        )
+    except Exception:
+        pass
+
+if __name__ == '__main__':
+    print("Бот запущено і працює...")
+    while True:
+        try:
+            bot.infinity_polling(timeout=60, long_polling_timeout=60, skip_pending=True)
+        except Exception as e:
+            print(f"⚠️ Стався збій зв'язку: {e}")
+            print("🔄 Перепідключення через 5 секунд...")
+            time.sleep(5)
